@@ -66,10 +66,14 @@ Ask your agent: *"Render frames 1 to 250 of scene.blend with rent-a-render, show
 python3 rent_a_render.py scene.blend --stills 1,120,250      # look at single frames first
 python3 rent_a_render.py scene.blend --frames 1-250          # the whole animation as MP4
 python3 rent_a_render.py --check                             # balance, prices, setup
-python3 rent_a_render.py --cleanup                           # delete everything it ever rented
+python3 rent_a_render.py --cleanup                           # delete everything you ever rented with it
 ```
 
 Your scene has to use Cycles, and all textures have to be packed into the file. Scenes built from Python scripts work too, see the [example](skills/rent-a-render/examples/turntable). All options are in [SKILL.md](skills/rent-a-render/SKILL.md).
+
+## As a team
+
+Everyone uses an API key from the same Vast.ai team, so you share one balance. The drop box can be shared as well: run `--setup` once, then join the two values `store_url` and `store_secret` from `~/.config/rent-a-render/config.json` with a `#` and pass them on through a password manager. Your teammates paste that code when `--setup` asks for it and need no Cloudflare account. Every machine carries the name of the person who rented it, and `--cleanup` only deletes your own.
 
 ## How it works
 

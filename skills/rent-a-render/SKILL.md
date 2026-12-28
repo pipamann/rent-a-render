@@ -9,7 +9,7 @@ description: Render Blender (Cycles) animations or stills on rented GPUs from Va
 
 ## Before the first render
 
-Run `python3 rent_a_render.py --check`. If the key is missing, ask the user to run `python3 <path to this folder>/rent_a_render.py --setup` in a terminal of their own. It asks for the Vast.ai key without showing it. Never ask for the key in the chat, and never print the config file (`~/.config/rent-a-render/config.json`).
+Run `python3 rent_a_render.py --check`. If the key is missing, ask the user to run `python3 <path to this folder>/rent_a_render.py --setup` in a terminal of their own. It asks for the Vast.ai key without showing it, and for the drop box code if a teammate has shared one (`store_url` and `store_secret` from the config file, joined by `#`). Never ask for either in the chat, and never print the config file (`~/.config/rent-a-render/config.json`).
 
 ## Render
 
@@ -18,7 +18,7 @@ Run `python3 rent_a_render.py --check`. If the key is missing, ask the user to r
 3. Render: `python3 rent_a_render.py scene.blend --frames 1-250`. This takes minutes, so run it in the background and read its output.
 4. The result is in `render/` next to the scene: the clips and `report.json` with time, cost and machines. Exit code 0 means every frame is there and every machine is deleted.
 
-If a run was killed the hard way, run `--cleanup`. It deletes every machine this script ever rented and nothing else.
+If a run was killed the hard way, run `--cleanup`. It deletes every machine this user ever rented with the script and nothing else, so machines of teammates keep running.
 
 | Option | Meaning |
 |---|---|

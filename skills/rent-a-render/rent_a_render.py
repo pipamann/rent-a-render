@@ -6,17 +6,19 @@
   rent_a_render.py scene.blend --frames 1-250           render a .blend file to scene.mp4
   rent_a_render.py scene.blend --stills 1,120,250       render single frames as PNG
   rent_a_render.py job.json                             render a scene that is built from scripts
-  rent_a_render.py --cleanup                            delete every machine this script ever rented
+  rent_a_render.py --cleanup                            delete every machine you ever rented with it
 """
 import argparse, getpass, glob, hashlib, hmac, http.client, io, json, os, random, re, secrets, shlex, shutil, signal, statistics, subprocess as sp, sys, tarfile, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+if sys.version_info < (3, 11):
+    sys.exit(f"Needs Python 3.11 or newer, this is {sys.version.split()[0]}. On a Mac: brew install python")
 HERE = Path(__file__).resolve().parent
 CONFIG = Path.home() / ".config/rent-a-render/config.json"
 AVOIDED = Path.home() / ".cache/rent-a-render/hosts.json"          # hosts whose machines failed, skipped for seven days
 SSH_KEY = Path.home() / ".ssh/rent_a_render"
-LABEL = "rent-a-render"                                            # starts the name of every rented machine, --cleanup goes by it
+LABEL = f"rent-a-render {getpass.getuser()}"                       # starts the name of every rented machine. --cleanup goes by it, so it leaves a teammate's machines alone
 IMAGE = "vastai/base-image:stock-ubuntu24.04-py311-2026-12-18"
 CARDS = {"RTX 5090": 1.29, "RTX 4090": 1.0, "RTX 5080": .78}       # Cycles speed relative to an RTX 4090 (Blender Open Data)
 START_LIMIT = 240                                                  # seconds until a rented machine must answer
@@ -82,13 +84,13 @@ def api(method, path, data=None, tries=6):
 
 
 def machines():
-    """All running machines of this script as {number: details}. None if Vast.ai does not answer."""
+    """All running machines this user rented with this script as {number: details}. None if Vast.ai does not answer."""
     found, token = {}, ""
     while token is not None:                           # Vast.ai returns at most 25 per page
         answer = api("GET", "/v1/instances/" + (f"?after_token={urllib.parse.quote(token)}" if token else ""), tries=3)
         if "instances" not in answer:
             return None
-        found.update({i["id"]: i for i in answer["instances"] if (i.get("label") or "").startswith(LABEL)})
+        found.update({i["id"]: i for i in answer["instances"] if (i.get("label") or "").startswith(LABEL + " ")})
         token = answer.get("next_token")
     return found
 
@@ -133,7 +135,7 @@ def store(method, name, data=None, tries=4):
 
 
 def setup():
-    """Asks for the Vast.ai key without showing it, then creates the drop box."""
+    """Asks for the Vast.ai key without showing it, then takes over the drop box of a team or creates one."""
     while not (os.environ.get("VAST_API_KEY") or config().get("vast_api_key")) or api("GET", "/v0/users/current/").get("failed") in ("401", "403"):
         if os.environ.get("VAST_API_KEY"):
             sys.exit("Vast.ai rejects the key in the environment variable VAST_API_KEY.")
@@ -142,7 +144,21 @@ def setup():
         if not sys.stdin.isatty():
             sys.exit("Please run --setup yourself in a terminal: it asks for your Vast.ai key, which should not go through a chat.")
         save(vast_api_key=getpass.getpass("Vast.ai API key from https://cloud.vast.ai/manage-keys/ (input stays hidden): ").strip())
-    if shutil.which("npx"):
+    works = store_works()
+    while not works and sys.stdin.isatty():
+        code = getpass.getpass("Drop box code from your team (input stays hidden, just press Enter to create your own): ").strip()
+        if not code:
+            break
+        if re.fullmatch(r"https://[^#\s]+#\w+", code):
+            url, secret = code.split("#")
+            save(store_url=url, store_secret=secret)
+            works = store_works()
+        if not works:
+            print("This code does not work.")
+            save(store_url="", store_secret="")
+    if works:                                          # a new secret would lock out everyone who shares the drop box
+        pass
+    elif shutil.which("npx"):
         try:
             setup_store()
         except SystemExit as e:
@@ -181,13 +197,20 @@ def setup_store():
         time.sleep(2)
 
 
+def store_works():
+    if not config().get("store_url"):
+        return False
+    name, data = secrets.token_hex(8), os.urandom(1_000_000)
+    ok = store("PUT", name, data) == b"ok" and store("GET", name) == data
+    store("DELETE", name, tries=1)
+    return ok
+
+
 def check_store():
     if not config().get("store_url"):
         print("Drop box: not set up, clips come directly from the machines, which is slow from overseas")
         return True
-    name, data = secrets.token_hex(8), os.urandom(1_000_000)
-    ok = store("PUT", name, data) == b"ok" and store("GET", name) == data
-    store("DELETE", name, tries=1)
+    ok = store_works()
     print("Drop box: works" if ok else "Drop box: does not answer correctly, run --setup again")
     return ok
 
@@ -549,7 +572,7 @@ SELF_DESTRUCT_COMMAND = """touch /root/alive; (while [ $(($(date +%%s) - $(stat 
 
 
 def cleanup(run=""):
-    """Deletes all machines of this run, or of this script, and makes sure none is left."""
+    """Deletes all machines of this run, or all of this user, and makes sure none is left."""
     for _ in range(10):
         now = machines()
         left = [n for n, i in (now or {}).items() if i["label"].startswith(f"{LABEL} {run}")]
@@ -612,7 +635,7 @@ def main():
     p.add_argument("--out", help="folder for the result (default: render/ next to the job)")
     p.add_argument("--setup", action="store_true", help="store your Vast.ai key and create the Cloudflare drop box")
     p.add_argument("--check", action="store_true", help="test key, tools and drop box")
-    p.add_argument("--cleanup", action="store_true", help="delete all machines of this script")
+    p.add_argument("--cleanup", action="store_true", help="delete every machine you ever rented with it")
     arg = p.parse_args()
     if arg.setup or arg.check or arg.cleanup:
         sys.exit(0 if (setup if arg.setup else check if arg.check else cleanup)() else 1)
@@ -622,7 +645,7 @@ def main():
         sys.exit(f"Please install first: {', '.join(missing_tools())}")
     if not SSH_KEY.exists():
         SSH_KEY.parent.mkdir(mode=0o700, exist_ok=True)
-        sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", LABEL, "-f", str(SSH_KEY)], check=True)
+        sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "rent-a-render", "-f", str(SSH_KEY)], check=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
     job = Job(arg)
     run = Run(job, arg)
