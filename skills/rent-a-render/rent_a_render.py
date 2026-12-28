@@ -136,7 +136,7 @@ def store(method, name, data=None, tries=4):
 
 def setup():
     """Asks for the Vast.ai key without showing it, then takes over the drop box of a team or creates one."""
-    while not (os.environ.get("VAST_API_KEY") or config().get("vast_api_key")) or api("GET", "/v0/users/current/").get("failed") in ("401", "403"):
+    while not (os.environ.get("VAST_API_KEY") or config().get("vast_api_key")) or api("GET", "/v0/users/current/").get("failed") in ("401", "403", "404"):  # 404: not even the shape of a key, e.g. copied halfway
         if os.environ.get("VAST_API_KEY"):
             sys.exit("Vast.ai rejects the key in the environment variable VAST_API_KEY.")
         if config().get("vast_api_key"):
