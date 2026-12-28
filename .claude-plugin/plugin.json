@@ -1,0 +1,9 @@
+{
+  "name": "rent-a-render",
+  "description": "Render Blender animations on rented GPUs from Vast.ai and get finished video clips back",
+  "version": "0.1.0",
+  "author": { "name": "pipamann", "url": "https://github.com/pipamann" },
+  "homepage": "https://github.com/pipamann/rent-a-render",
+  "license": "MIT",
+  "keywords": ["blender", "cycles", "render", "gpu", "vast.ai"]
+}

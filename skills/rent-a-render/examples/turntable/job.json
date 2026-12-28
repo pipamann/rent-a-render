@@ -1,0 +1,11 @@
+{
+  "name": "Turntable",
+  "blender": "4.5",
+  "sources": ["build.py"],
+  "setup": "python build.py",
+  "render": "python render_blend.py scene.blend {frames} out",
+  "frame": "out/%05d.png",
+  "fps": 30,
+  "chunk": 40,
+  "passes": { "turntable": [1, 121] }
+}

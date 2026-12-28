@@ -1,0 +1,14 @@
+{
+  "name": "rent-a-render",
+  "description": "Render Blender animations on rented GPUs from Vast.ai",
+  "owner": {
+    "name": "pipamann"
+  },
+  "plugins": [
+    {
+      "name": "rent-a-render",
+      "source": "./",
+      "description": "Render Blender animations on rented GPUs from Vast.ai and get finished video clips back"
+    }
+  ]
+}
