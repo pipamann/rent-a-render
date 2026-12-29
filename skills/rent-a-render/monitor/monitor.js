@@ -2,7 +2,7 @@
 import { Globe, clamp } from './globe.js';
 import { Timeline } from './timeline.js';
 
-export const german = (navigator.language || 'en').toLowerCase().startsWith('de'), t = (en, de) => german ? de : en;
+export const german = (document.documentElement.dataset.lang || navigator.language || 'en').toLowerCase().startsWith('de'), t = (en, de) => german ? de : en;   // data-lang on <html> fixes the language
 const LOCALE = german ? 'de-DE' : 'en-US', DEMO = new URLSearchParams(location.search).has('demo'), calm = matchMedia('(prefers-reduced-motion: reduce)');
 const PRICES = { 'RTX 5090': [7000, 7700], 'RTX 4090': [3300, 3000], 'RTX 5080': [1900, 1900] };                // USD and EUR, December 2026. New, only the RTX 4090 used
 const WORDS = german ? ['keine', 'eine', 'zwei', 'drei', 'vier', 'fünf', 'sechs', 'sieben', 'acht', 'neun', 'zehn', 'elf', 'zwölf'] : ['no', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve'];
