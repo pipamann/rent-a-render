@@ -18,6 +18,8 @@ Run `python3 rent_a_render.py --check`. If the key is missing, ask the user to r
 3. Render: `python3 rent_a_render.py scene.blend --frames 1-250`. This takes minutes, so run it in the background and read its output.
 4. The result is in `render/` next to the scene: the clips and `report.json` with time, cost and machines. Exit code 0 means every frame is there and every machine is deleted.
 
+If the user wants to watch, start `python3 rent_a_render.py --monitor` in the background. It opens a page in their browser with a globe, all machines and a timeline, for running and past renders. It reads the notes in `~/.cache/rent-a-render/runs` (or in the folder named by `RENT_A_RENDER_RUNS`) and rents nothing.
+
 If a run was killed the hard way, run `--cleanup`. It deletes every machine this user ever rented with the script and nothing else, so machines of teammates keep running.
 
 | Option | Meaning |

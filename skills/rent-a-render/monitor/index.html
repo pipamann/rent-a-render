@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>rent-a-render</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23141518'/%3E%3Ccircle cx='16' cy='16' r='8' fill='%23FF8B3D'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="monitor.css">
+</head>
+<body>
+<header>
+  <p id="brand">rent-a-render</p>
+  <strong id="demo" hidden></strong>
+  <p id="fresh" role="status"></p>
+</header>
+
+<main>
+  <section id="now">
+    <h1 id="headline"></h1>
+    <p id="next"></p>
+    <div id="more"></div>
+  </section>
+  <div id="world">
+    <canvas id="globe"></canvas>
+    <canvas id="names" aria-hidden="true"></canvas>
+    <i id="ring" hidden></i>
+    <span class="tag" id="tag" hidden></span>
+    <span class="tag quiet" id="home" hidden></span>
+    <div id="zoom"><button data-by="2">+</button><button data-by=".5">−</button><button data-by="0"></button></div>
+  </div>
+  <section id="side"></section>
+</main>
+
+<ul id="strip"></ul>
+<section id="time">
+  <button id="play"></button>
+  <div id="track"><p id="news"></p><canvas id="line" role="slider" tabindex="0"></canvas></div>
+  <div id="session"><button data-by="-1">‹</button><span></span><button data-by="1">›</button></div>
+</section>
+<footer id="credits"></footer>
+<svg id="threads" aria-hidden="true"><mask id="behind" maskUnits="userSpaceOnUse"><rect width="100%" height="100%" fill="#fff"/><circle fill="#000"/></mask><g></g></svg>
+
+<aside id="card" hidden></aside>
+<dialog id="sheet"><button class="close"></button><div></div></dialog>
+<script type="module" src="monitor.js"></script>
+</body>
+</html>

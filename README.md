@@ -71,6 +71,20 @@ python3 rent_a_render.py --cleanup                           # delete everything
 
 Your scene has to use Cycles, and all textures have to be packed into the file. Scenes built from Python scripts work too, see the [example](skills/rent-a-render/examples/turntable). All options are in [SKILL.md](skills/rent-a-render/SKILL.md).
 
+## Watch it
+
+```bash
+python3 rent_a_render.py --monitor
+```
+
+![The monitor: a globe with the rented machines, their cards and a timeline](docs/monitor.jpg)
+
+A page opens in your browser and shows which card is rendering where, how far each run is and what it costs. Scroll to zoom into the globe, down to single cities. Click a machine to see what it is: a data center, a server with eight cards or somebody's gaming PC, with its processor, network and price. The timeline plays past renders again.
+
+It works during a render and afterwards, and it speaks English and German. To look around first, open <http://127.0.0.1:8788/?demo>, which shows invented data.
+
+The page only reads the notes that every run leaves in `~/.cache/rent-a-render/runs`. It needs no key, and only your own computer can open it. Two things come from the internet: the city of a machine, looked up by its IP address at [ipwho.is](https://ipwho.is), and sharper pictures from NASA when you zoom in. Sources of the images are in [CREDITS.md](skills/rent-a-render/monitor/CREDITS.md).
+
 ## As a team
 
 Everyone uses an API key from the same Vast.ai team, so you share one balance. The drop box can be shared as well: run `--setup` once, then join the two values `store_url` and `store_secret` from `~/.config/rent-a-render/config.json` with a `#` and pass them on through a password manager. Your teammates paste that code when `--setup` asks for it and need no Cloudflare account. Every machine carries the name of the person who rented it, and `--cleanup` only deletes your own.
@@ -88,4 +102,4 @@ Everyone uses an API key from the same Vast.ai team, so you share one balance. T
 
 [Render Broker](https://github.com/m-abdullah-codes/render-broker), [vast-render](https://github.com/aipulsedaily/vast-render) and [Vast Render](https://github.com/elliotwoods/vastai-blender) showed that Blender on rented GPUs works well.
 
-MIT license. Not affiliated with Blender, Vast.ai or Cloudflare.
+MIT license, except for the photos of the cards ([CC BY 3.0](skills/rent-a-render/monitor/CREDITS.md)). Not affiliated with Blender, Vast.ai, NVIDIA or Cloudflare.

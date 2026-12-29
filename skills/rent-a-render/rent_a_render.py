@@ -6,11 +6,14 @@
   rent_a_render.py scene.blend --frames 1-250           render a .blend file to scene.mp4
   rent_a_render.py scene.blend --stills 1,120,250       render single frames as PNG
   rent_a_render.py job.json                             render a scene that is built from scripts
+  rent_a_render.py --monitor                            watch all of it on a globe in your browser
   rent_a_render.py --cleanup                            delete every machine you ever rented with it
 """
 import argparse, getpass, glob, hashlib, hmac, http.client, io, json, os, random, re, secrets, shlex, shutil, signal, statistics, subprocess as sp, sys, tarfile, tempfile, threading, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+
+import monitor
 
 if sys.version_info < (3, 11):
     sys.exit(f"Needs Python 3.11 or newer, this is {sys.version.split()[0]}. On a Mac: brew install python")
@@ -333,6 +336,9 @@ class Machine:
     def __init__(self, number, x, scene_gb):
         self.number, self.price, self.since, self.until = number, x["price"], time.time(), None
         self.where, self.host, self.frames, self.speed, self.end = f"{x['gpu_name']}, {x.get('geolocation') or '?'}", x["host_id"], 0, [], ""
+        self.about = {"id": x.get("machine_id"), "datacenter": x.get("hosting_type") == 1, "cards": round(1 / (x.get("gpu_frac") or 1)), "cpu": x.get("cpu_name"), "board": x.get("mobo_name"), "ram": round((x.get("cpu_ram") or 0) / 1024),
+                      "down": round(x.get("inet_down") or 0), "up": round(x.get("inet_up") or 0), "reliability": x.get("reliability2")}
+        self.card, self.place = x["gpu_name"], x.get("geolocation") or ""
         self.traffic, self.up_cost = (2.5 + scene_gb) * (x.get("inet_down_cost") or 0), x.get("inet_up_cost") or 0      # image and packages are about 2.5 GB
 
     def cost(self):
@@ -419,14 +425,35 @@ class Run:
     def __init__(self, job, arg):
         self.job, self.arg, self.id = job, arg, secrets.token_hex(3)
         self.open, self.busy, self.done, self.failures = list(range(len(job.chunks))), {}, {}, 0
-        self.slow, self.bad_scene, self.seats = set(), 0, min(arg.machines, len(job.chunks))
+        self.slow, self.bad_scene, self.seats, self.stopped = set(), 0, min(arg.machines, len(job.chunks)), False
         self.rented, self.state, self.offers, self.stop = [], {}, offers(arg.interruptible, arg.min_vram), threading.Event()
+        self.notes = monitor.RUNS / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.id}.jsonl"
+        self.note(job=job.name, frames=sum(len(f) for _, f in job.chunks), chunks=len(job.chunks))
+
+    def note(self, live=None, **event):
+        """Leaves a note for the monitor. Rendering never depends on it."""
+        with lock:
+            try:
+                self.notes.parent.mkdir(parents=True, exist_ok=True)
+                if live is not None:
+                    self.notes.with_suffix(".live").write_text(json.dumps(live))
+                else:
+                    with self.notes.open("a") as f:
+                        f.write(json.dumps({"t": round(time.time(), 1), **event}) + "\n")
+            except OSError:
+                pass
 
     def cost(self):
         return sum(m.cost() for m in list(self.rented))
 
     def complete(self):
         return len(self.done) == len(self.job.chunks)
+
+    def beat(self):
+        """Tells the monitor every few seconds that this run is alive and how busy the cards are, until the very end."""
+        while True:
+            self.note(live={n: [i.get("gpu_util"), i.get("gpu_temp")] for n, i in self.state.items()})
+            time.sleep(5)
 
     def watch(self):
         """Keeps the state of all machines up to date and deletes what runs under our name but is not needed."""
@@ -438,7 +465,9 @@ class Run:
                     needed = {m.number for m in self.rented if not m.end}
                     renting.release()
                     for n in [n for n, i in now.items() if f" {self.id} " in i["label"] and n not in needed]:
-                        delete(n)                      # rental without an answer, or a deletion that failed
+                        gone = delete(n)               # rental without an answer, or a deletion that failed
+                        for m in [m for m in self.rented if m.number == n]:
+                            self.returned(m, gone)
             self.stop.wait(6)
 
     def speed(self):
@@ -474,6 +503,7 @@ class Run:
                 if number:
                     m = Machine(number, x, len(self.job.bundle) / 1e9)
                     self.rented.append(m)
+                    self.note(rented=number, card=m.card, place=m.place, usd=round(m.price, 4), fee=round(m.traffic, 4), host=m.about)
             if not number:
                 if not answer.get("failed", "").startswith("4"):
                     self.stop.wait(20)                 # no clear answer: give watch() time to find and delete a machine rented by it
@@ -493,6 +523,7 @@ class Run:
                 m.wait(self)
                 m.prepare(self.job)
                 log(f"{m.number} ready after {time.time() - m.since:.0f} s ({m.where})")
+                self.note(ready=m.number, ip=((self.state.get(m.number) or {}).get("public_ipaddr") or "").strip() or None)
                 while not self.stop.is_set() and not self.complete():
                     n = self.next(m.number)
                     if n is None:
@@ -506,6 +537,8 @@ class Run:
                         m.frames += len(chunk[1]) if new else 0
                         total = sum(len(self.job.chunks[k][1]) for k in self.done)
                     n = None
+                    if new:
+                        self.note(clip=m.number, frames=len(chunk[1]), s=round(m.speed[-1], 2), fee=round(m.traffic, 4))
                     log(f"{m.number} {chunk[0]} {chunk[1][0]}-{chunk[1][-1]}: {m.speed[-1]:.2f} s per frame, {len(data) / 1e6:.1f} MB, {total} frames done")
                     s = self.speed()
                     if m.speed[-1] > 3 * s and self.open:
@@ -531,18 +564,23 @@ class Run:
                         self.busy.get(n, {}).pop(m.number, None)
                         if n not in self.done and not self.busy.get(n):
                             self.open.insert(0, n)
-                if delete(m.number):
-                    m.until = time.time()
+                self.returned(m, delete(m.number))
 
     def sweep(self):
         left = [m for m in self.rented if not m.until]
         with ThreadPoolExecutor(16) as pool:
             for m, gone in zip(left, pool.map(delete, [m.number for m in left])):
-                m.until = time.time() if gone else None
+                self.returned(m, gone)
+
+    def returned(self, m, sure):
+        if sure and not m.until:
+            m.until = time.time()
+            self.note(gone=m.number, why="" if m.end == "done" or self.stop.is_set() or self.complete() else m.end)
 
     def go(self):
         seats = [threading.Thread(target=self.seat, daemon=True) for _ in range(self.seats)]
         threading.Thread(target=self.watch, daemon=True).start()
+        threading.Thread(target=self.beat, daemon=True).start()
         try:
             self.job.upload()
             for s in seats:
@@ -635,10 +673,11 @@ def main():
     p.add_argument("--out", help="folder for the result (default: render/ next to the job)")
     p.add_argument("--setup", action="store_true", help="store your Vast.ai key and create the Cloudflare drop box")
     p.add_argument("--check", action="store_true", help="test key, tools and drop box")
+    p.add_argument("--monitor", action="store_true", help="watch running and past renders on a globe in your browser")
     p.add_argument("--cleanup", action="store_true", help="delete every machine you ever rented with it")
     arg = p.parse_args()
-    if arg.setup or arg.check or arg.cleanup:
-        sys.exit(0 if (setup if arg.setup else check if arg.check else cleanup)() else 1)
+    if arg.setup or arg.check or arg.monitor or arg.cleanup:
+        sys.exit(0 if (setup if arg.setup else check if arg.check else monitor.serve if arg.monitor else cleanup)() else 1)
     if not arg.job:
         p.error("which .blend file or job.json?")
     if missing_tools():
@@ -654,10 +693,12 @@ def main():
         run.go()
     except (KeyboardInterrupt, SystemExit) as e:
         log(f"Stopped. {e}")
+        run.stopped = True
     out = Path(arg.out) if arg.out else job.dir / "render"
     ok = assemble(run, out) and run.clean
     (out / "report.json").write_text(json.dumps({"job": job.name, "complete": ok, "seconds": round(time.time() - STARTED), "usd": round(run.cost(), 3),
         "machines": [{"where": m.where, "usd_per_hour": round(m.price, 3), "seconds": round(m.until - m.since), "frames": m.frames, "s_per_frame": [round(s, 2) for s in m.speed], "end": m.end} for m in run.rented]}, indent=1))
+    run.note(end="unclean" if not run.clean else "complete" if ok else "stopped" if run.stopped else "incomplete", usd=round(run.cost(), 3))
     log(f"{'Done' if ok else 'NOT complete'}: {out}, about {run.cost():.2f} USD")
     sys.exit(0 if ok else 1)
 
