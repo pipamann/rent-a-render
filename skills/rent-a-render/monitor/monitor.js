@@ -1,5 +1,5 @@
 // Shows what rent-a-render is doing and what it has done. state.json holds the runs, every moment of them is worked out here, so the past can be played again.
-import { Globe, clamp } from './globe.js';
+import { Globe, FLIGHT, clamp, wrap } from './globe.js';
 import { Timeline } from './timeline.js';
 
 export const german = (document.documentElement.dataset.lang || navigator.language || 'en').toLowerCase().startsWith('de'), t = (en, de) => german ? de : en;   // data-lang on <html> fixes the language
@@ -63,11 +63,13 @@ function snapshot(T) {
   const runs = raw.runs.filter(r => r.start <= T).map(r => {
     const over = r.end != null && r.end <= T, run = { ...r, over };
     run.machines = r.machines.filter(m => m.rented <= T).map(m => {
-      const done = m.done.filter(c => c[0] <= T), left = m.left != null && m.left <= T ? m.left : over ? r.end : null;
-      return { ...m, run, done, left, unsure: over && m.left == null && ['lost', 'unclean'].includes(r.result), frames: sum(done, c => c[1]), state: left != null ? 'gone' : m.ready != null && m.ready <= T ? 'rendering' : 'starting', cost: m.usd * Math.max(0, (left ?? T) - m.rented) / 3600 + (done.at(-1)?.[3] ?? m.fee ?? 0) };
+      const done = m.done.filter(c => c[0] <= T), left = m.left != null && m.left <= T ? m.left : over ? r.end : null, order = left == null && m.tasks?.filter(x => x[0] <= T).at(-1);
+      return { ...m, run, done, left, task: order && !done.some(c => c[4] === order[1]) ? order : null, unsure: over && m.left == null && ['lost', 'unclean'].includes(r.result), frames: sum(done, c => c[1]), state: left != null ? 'gone' : m.ready != null && m.ready <= T ? 'rendering' : 'starting', cost: m.usd * Math.max(0, (left ?? T) - m.rented) / 3600 + (done.at(-1)?.[3] ?? m.fee ?? 0) };
     });
     run.done = Math.min(r.frames, sum(run.machines, m => m.frames)); run.cost = over && r.usd != null ? r.usd : sum(run.machines, m => m.cost);
     if (!over) Object.assign(run, pace(run, T));
+    const back = new Set(run.machines.flatMap(m => m.done.map(c => c[4]))), work = new Set(run.machines.map(m => m.task?.[1]));
+    if (r.machines.some(m => m.tasks?.length)) run.reel = Array.from({ length: r.chunks }, (_, n) => ({ n, state: back.has(n) ? 'done' : work.has(n) ? 'work' : '' }));     // older notes do not say which chunk it was
     return run;
   });
   const shown = new Set(days[day]?.runs.map(r => r.id)), here = runs.filter(r => shown.has(r.id)), all = here.flatMap(r => r.machines);
@@ -128,13 +130,23 @@ const outcome = r => !r.over ? r.done >= r.frames ? t('finishing', 'wird zusamme
 /** The runs in a list, active ones with their progress. Playing one again is a click away. */
 export function runs(box, most) {
   const on = now.runs.filter(r => !r.over), done = now.runs.filter(r => r.over).sort((a, b) => b.end - a.end).slice(0, Math.max(0, most - on.length));
-  sync(box, [...on, ...done], r => r.id + r.over, r => { const e = make(`<li><button><b></b><span class="rest"></span></button>${r.over ? '' : BAR + '<span class="small"></span>'}</li>`); e.firstChild.onclick = () => replay(r.id); e.firstChild.title = t('Play this run again', 'Diesen Lauf noch einmal abspielen'); return e; }, (e, r) => {
+  sync(box, [...on, ...done], r => r.id + r.over, r => { const e = make(`<li><button><b></b><span class="rest"></span></button>${r.over ? '' : BAR + '<span class="small"></span>'}<div class="reel"></div></li>`); e.firstChild.onclick = () => replay(r.id); e.firstChild.title = t('Play this run again', 'Diesen Lauf noch einmal abspielen'); return e; }, (e, r) => {
     e.classList.toggle('past', r.over); write(e.querySelector('b'), r.job); write(e.querySelector('.rest'), outcome(r));
+    const box = e.lastChild; box.hidden = !r.reel || r.over && (on.length > 0 || r !== done[0]);                    // when nothing is rendering, the last run stays on view
+    if (!box.hidden) { box.dataset.run = r.id; box.style.setProperty('--across', Math.max(on.length > 1 ? 12 : 7, Math.ceil(Math.sqrt(r.chunks * 2.2)))); sync(box, r.reel, x => x.n, () => el('i'), (k, x) => develop(k, r.id, x.n, air.some(f => f.run === r.id && f.n === x.n) ? 'work' : x.state)); }
     if (r.over) return;
     const a = part(r.done, r.frames), b = Math.max(a, part(r.done + (r.busy ?? 0), r.frames)); strokes(e.querySelector('svg'), [['active', 0, a], ['work', a, b], ['open', b, 60]]);
     const s = t(`${number(r.done)} of ${number(r.frames)} frames`, `${number(r.done)} von ${number(r.frames)} Bildern`); e.querySelector('svg').setAttribute('aria-label', s); write(e.querySelector('.small'), s + (r.rate ? t(`, ${number(r.rate)} per minute`, `, ${number(r.rate)} je Minute`) : ''));
   });
 }
+
+/** One field of the reel. Its picture is fetched once the chunk is back. */
+function develop(field, run, n, state) {
+  if (field.className !== state) field.className = state;
+  if (state === 'done' && !field.dataset.asked) { field.dataset.asked = 1; field.append(picture(run, n)); }
+}
+function picture(run, n) { const i = make('<img alt="">'); i.onerror = () => i.remove(); i.src = demo ? demo.picture(n) : `previews/${run}/${n}.jpg`; return i; }
+const which = ([, , n, a, b]) => b - a + 1 > n ? frames(n) : a === b ? t(`frame ${a}`, `Bild ${a}`) : t(`frames ${a} to ${b}`, `Bild ${a} bis ${b}`);         // single stills lie far apart
 
 const wide = () => innerWidth > 1100;
 function strip() {
@@ -151,7 +163,7 @@ function strip() {
     const w = where(m), q = s => k.querySelector(s), c = price(m.card), wait = now.time - m.rented;
     if (q('.blank')) write(q('.blank'), m.card);
     write(q('b'), m.card); write(q('i'), c ? big(c) : ''); write(q('.where'), `${w.flag} ${w.name}`); write(q('.what'), m.host ? cap(machine(m.host)) : ''); write(q('.job'), m.run.job);
-    write(q('.count'), m.state === 'starting' ? t(`starting for ${Math.round(wait)} s`, `startet seit ${Math.round(wait)} s`) : m.frames ? `${frames(m.frames)}${idle ? '' : t(`, ${number(m.done.at(-1)[2], 2)} s each`, `, je ${number(m.done.at(-1)[2], 2)} s`)}` : t('first clip running', 'erstes Paket läuft'));
+    write(q('.count'), m.state === 'starting' ? t(`starting for ${Math.round(wait)} s`, `startet seit ${Math.round(wait)} s`) : m.task ? which(m.task) : m.frames ? `${frames(m.frames)}${idle ? '' : t(`, ${number(m.done.at(-1)[2], 2)} s each`, `, je ${number(m.done.at(-1)[2], 2)} s`)}` : t('first clip running', 'erstes Paket läuft'));
     write(q('.load'), !idle && now.live && m.load != null && m.state === 'rendering' ? `${Math.round(m.load)} %, ${Math.round(m.temp ?? 0)} °C` : ''); k.firstChild.title = `${m.card}, ${town(m) ?? w.name}, ${t(`${money(m.usd)} an hour`, `${money(m.usd)} je Stunde`)}`;
   });
 }
@@ -219,7 +231,9 @@ function go(T) {
   const s = days[day]; if (T != null) { T = clamp(T, s.from, s.to); if (T >= s.to - 1 && day === days.length - 1) T = null; }
   when = T; if (when == null && playing) playing = false; show();
 }
-function play(on = !playing) { const s = days[day]; if (!s) return; if (on && (when == null || when >= s.to - 1)) when = s.from; playing = on; speed = Math.max(6, (s.to - s.from) / 55); if (on) { pick(null); if (globe) fly(24, globe.lon, 1); } show(); }
+/** Seconds of a session in which something was rendering. Playing it again skips the rest. */
+function busy(s) { let to = 0; return sum([...s.runs].sort((a, b) => a.start - b.start), r => { const end = r.end ?? raw.now, more = Math.max(0, end - Math.max(r.start, to)); to = Math.max(to, end); return more; }); }
+function play(on = !playing) { const s = days[day]; if (!s) return; if (on && (when == null || when >= s.to - 1)) when = s.from; playing = on; speed = Math.max(6, busy(s) / 55); if (on) { pick(null); if (globe) fly(28, home.lon, 1); } show(); }
 function replay(id) { const i = days.findIndex(d => d.runs.some(r => r.id === id)); if (i < 0) return; day = i; when = days[i].runs.find(r => r.id === id).start; play(true); }
 
 // ---------------------------------------------------------------- globe
@@ -237,7 +251,7 @@ function points() {
 }
 const fly = (...to) => { globe?.fly(...to); if (calm.matches) start(); };
 const find = id => now.machines.concat(now.gone).find(m => m.id === id);
-function aim(id, zoom) { const m = find(id), w = m && where(m); if (!w || w.lat == null) return; focus = { name: w.name, ids: new Set(now.machines.filter(x => where(x).name === w.name).map(x => x.id).concat(id)), lat: w.lat, lon: w.lon }; if (zoom || globe?.zoom < 1.3) fly(zoom ? w.lat : clamp(w.lat * .8, -38, 42), w.lon, zoom ?? 1); }
+function aim(id, zoom) { const m = find(id), w = m && where(m); if (!w || w.lat == null) return; focus = { name: w.name, ids: new Set(now.machines.filter(x => where(x).name === w.name).map(x => x.id).concat(id)), lat: w.lat, lon: w.lon }; if (zoom || globe?.zoom < 1.3) fly(zoom ? w.lat : clamp(w.lat * .8, -38, 42), zoom || !home ? w.lon : w.lon + wrap(home.lon - w.lon) / 2, zoom ?? 1); }          // from afar halfway between machine and home, so that both ends of the arc can be seen
 function pick(id) {
   const was = picked; picked = id; if (!now) return;
   if (id) { if (when == null && !find(id)) return; aim(id, where(find(id)).exact ? 22 : 4.5); } else if (was) { focus = null; tour = 3; if (globe?.zoom > 1) fly(clamp(globe.lat, -35, 40), globe.lon, 1); }
@@ -298,7 +312,7 @@ function names() {                              // cities, once one is close eno
 // ---------------------------------------------------------------- one after the other
 function show() {
   if (!raw) return;
-  now = snapshot(moment()); plan(); points(); headline(); strip(); news(); fresh(); card();
+  now = snapshot(moment()); air = air.filter(f => f.time <= now.time || f.e.remove()); plan(); points(); headline(); strip(); news(); fresh(); card();
   if (extra.show) extra.show(now); else { const s = $('#side'); if (!s.firstChild) s.append(el('h2', t('Runs', 'Läufe')), el('ul', '', 'runs')); s.hidden = !now.runs.length; runs(s.lastChild, Math.max(5, 11 - now.runs.filter(r => !r.over).length)); }
   measure(); drawLine();
 }
@@ -311,14 +325,35 @@ function frame(time) {
   if (!now) return;                             // the first answer is still on its way
   if (playing) {
     const from = when, s = days[day]; when += dt * speed;
-    for (const r of s.runs) for (const m of r.machines) for (const c of m.done) if (c[0] > from && c[0] <= when) globe?.send(m.id);
+    if (!s.runs.some(r => r.start <= when && (r.end ?? raw.now) + 3.5 * speed > when)) when = Math.min(s.to, ...s.runs.map(r => r.start).filter(x => x > when));           // first the last pictures land
+    for (const x of moves(s.runs)) if (x.time > from && x.time <= when) launch(x);
     if (when >= s.to) { playing = false; when = day === days.length - 1 ? null : s.to; show(); } else if (time - shown > 180) { shown = time; show(); } else { now.time = when; drawLine(); }
   } else if (time - shown > 1000 && now.live && now.machines.length) { shown = time; show(); }
   if (!globe) return;
   if (!held && !over && !picked && !playing && globe.zoom < 1.3 && (tour -= dt) <= 0) { tour = 9; travel(); }
-  globe.spin = playing ? 5 : focus ? .55 : 2.5; paint(dt);
+  globe.spin = playing ? 5 * Math.cos((when - days[day].from) / (days[day].to - days[day].from) * 2 * Math.PI) : focus ? .55 : 2.5; paint(dt);
 }
-function paint(dt) { globe.frame(dt, held, focus?.ids); document.body.classList.toggle('near', globe.zoom > 1.3); threads(); names(); }
+function paint(dt) { globe.frame(dt, held, focus?.ids); document.body.classList.toggle('near', globe.zoom > 1.3); threads(); names(); flights(dt); }
+
+// ---------------------------------------------------------------- orders fly out, pictures come home
+let air = [];
+const moves = runs => runs.flatMap(r => r.machines.flatMap(m => [...(m.tasks ?? []).map(x => ({ time: x[0], id: m.id, text: which(x) })), ...m.done.map(c => ({ time: c[0], id: m.id, run: r.id, n: c[4] }))]));
+function launch({ time, id, run, n, text }) {
+  const arc = globe?.arcs.get(id); if (!arc) return;
+  if (run) globe.send(id);
+  if (run && n == null) return;
+  const e = run ? picture(run, n) : el('span', text); $('#air').append(e); air.push({ e, arc, time, run, n, t: 0 });
+}
+function flights(dt) {
+  air = air.filter(f => {
+    f.t += dt / FLIGHT; const k = smooth(f.t), end = smooth((f.t - 1) * 3), o = globe.along(f.arc, f.run ? k : 1 - k); let x = o.x + area.left, y = o.y + area.top, size = f.run ? mix(.25, 1, k) : 1, seen = o.front ? 1 - end : 0;
+    const field = f.run && end && o.front && globe.zoom < 1.3 && document.querySelector(`[data-run="${f.run}"]:not([hidden]) [data-id="${f.n}"]`);
+    if (field) { const r = field.getBoundingClientRect(); x = mix(x, r.left + r.width / 2 + scrollX, end); y = mix(y, r.top + r.height / 2 + scrollY, end); size = mix(1, r.width / (f.e.offsetWidth || 1), end); seen = 1; }
+    f.e.style.opacity = seen; f.e.style.transform = `translate(${x}px, ${y}px) translate(-50%, -50%) scale(${size})`;
+    if (end < 1 && f.e.isConnected) return true;
+    f.e.remove(); if (field) develop(field, f.run, f.n, 'done'); return false;
+  });
+}
 function start() {
   if (!now) return;
   if (calm.matches && globe && !playing) { globe.spin = 0; paint(99); }                                                                                           // reduced motion: arrive at once
@@ -334,10 +369,10 @@ async function load() {
     if (raw.extra && !extra.show) { extra = await import(new URL(raw.extra, location.href)); extra.start?.(); }
   } catch (e) { if (!lost) console.warn(e.message); lost ??= Date.now(); }
   if (!raw) return fresh();
-  sessions(); show();
-  const done = raw.runs.flatMap(r => r.end ? [] : r.machines.flatMap(m => m.done.map(c => [m.id + c[0], m.id, c[0]])));                       // clips that have just arrived fly home
-  if (when == null) for (const [key, id, time] of done) if (seen && !seen.has(key) && raw.now - time < 30) globe?.send(id);
-  seen = new Set(done.map(d => d[0])); start();
+  sessions();
+  const all = moves(raw.runs.filter(r => !r.end || raw.now - r.end < 60)), key = x => x.id + x.time + !!x.run;
+  if (when == null && !calm.matches) for (const x of all) if (seen && !seen.has(key(x)) && raw.now - x.time < 30) launch(x);                  // what is new sets out
+  seen = new Set(all.map(key)); show(); start();
 }
 
 // ---------------------------------------------------------------- hands on

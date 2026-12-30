@@ -1,10 +1,11 @@
-"""The page behind rent_a_render.py --monitor. It only reads the notes that every run leaves in RUNS, needs no key and shows no IP addresses."""
+"""The page behind rent_a_render.py --monitor. It only reads the notes and small pictures that every run leaves in RUNS, needs no key and shows no IP addresses."""
 import http.client, json, os, queue, threading, time, urllib.parse, urllib.request, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 PAGE = Path(__file__).resolve().parent / "monitor"
 RUNS = Path(os.environ.get("RENT_A_RENDER_RUNS") or Path.home() / ".cache/rent-a-render/runs")
+PREVIEWS = RUNS / "previews"                           # one picture per finished chunk: previews/<run>/<chunk>.jpg
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".json": "application/json", ".webp": "image/webp", ".jpg": "image/jpeg", ".png": "image/png", ".ttf": "font/ttf", ".bin": "application/octet-stream"}
 SILENT = 60                                            # seconds without a sign of life, after which a run without an end counts as broken off
 REASONS = ("does not start in time", "network too slow", "too slow", "takes too long", "setup failed", "rendering failed", "could not fetch")      # the page gets only these, never the message itself, which may contain addresses
@@ -57,18 +58,20 @@ def read(file):
             x = json.loads(line)
         except ValueError:                             # a line that is being written right now
             continue
-        t, m = x["t"], machines.get(next((x[k] for k in ("ready", "clip", "gone") if k in x), None))
+        t, m = x["t"], machines.get(next((x[k] for k in ("ready", "task", "clip", "gone") if k in x), None))
         run["last"] = t
         if "job" in x:
             run.update(job=x["job"], frames=x["frames"], chunks=x["chunks"], start=t)
         elif "rented" in x:
-            machines[x["rented"]] = {"id": f"{file.stem}:{x['rented']}", "card": x["card"], "place": x["place"], "usd": x["usd"], "rented": t, "ready": None, "left": None, "why": "", "done": [], "fee": x.get("fee") or 0, "host": x.get("host"), "ip": x.get("ip")}
+            machines[x["rented"]] = {"id": f"{file.stem}:{x['rented']}", "card": x["card"], "place": x["place"], "usd": x["usd"], "rented": t, "ready": None, "left": None, "why": "", "tasks": [], "done": [], "fee": x.get("fee") or 0, "host": x.get("host"), "ip": x.get("ip")}
         elif "end" in x:
             run.update(end=t, result=x["end"], usd=x["usd"])
         elif m and "ready" in x:
             m.update(ready=t, ip=x.get("ip") or m["ip"])
+        elif m and "task" in x:
+            m["tasks"].append([t, x["n"], x["frames"], x["first"], x["last"]])
         elif m and "clip" in x:
-            m["done"].append([t, x["frames"], x["s"], x.get("fee") or 0])
+            m["done"].append([t, x["frames"], x["s"], x.get("fee") or 0, x.get("n")])
         elif m:
             m.update(left=t, why=next((r for r in REASONS if r in x["why"]), "error") if x.get("why") else "")
     return {**run, "machines": machines}
@@ -116,7 +119,8 @@ def serve(port=8788, answer=state, folders=(PAGE,), browser=True):
             path = urllib.parse.unquote(self.path.split("?")[0]).lstrip("/") or "index.html"
             if path == "state.json":
                 return self.send(200, json.dumps(answer(), ensure_ascii=False).encode(), TYPES[".json"])
-            for folder in folders:
+            places, path = ((PREVIEWS,), path[9:]) if path.startswith("previews/") else (folders, path)
+            for folder in places:
                 file = (folder / path).resolve()
                 if file.is_relative_to(folder.resolve()) and file.suffix in TYPES and file.is_file():
                     return self.send(200, file.read_bytes(), TYPES[file.suffix])

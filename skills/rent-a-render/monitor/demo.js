@@ -12,20 +12,23 @@ const MACHINES = [
   ['RTX 5090', 'Taiwan, TW', 'Taichung', 24.15, 120.67, 'Asia/Taipei', 'Formosa Fiber', .51, 0, 1, 'AMD Ryzen 7 9800X3D 8-Core Processor', 'ROG STRIX B850-F GAMING WIFI', .88],
   ['RTX 5080', 'New Zealand, NZ', 'Wellington', -41.29, 174.78, 'Pacific/Auckland', 'Harbour Broadband', .28, 0, 2, 'Core™ i7-14700K', 'Z790 AORUS ELITE AX', 1.29]];
 // name, frames, chunks, start within the round, machines
-const RUNS = [['Copper knot', 480, 8, -2900, [1, 4]], ['Watch, exploded', 1500, 18, -2300, [0, 2, 3, 6]], ['Night train', 1200, 14, -1250, [0, 5, 7]], ['City flyover', 2400, 27, -150, [0, 1, 2, 3, 7]], ['Copper knot', 960, 12, -60, [4, 5, 6, 8]]];
+const RUNS = [['Copper knot', 480, 8, -2900, [1, 4]], ['Watch, exploded', 1512, 18, -2300, [0, 2, 3, 6]], ['Night train', 1200, 14, -1250, [0, 5, 7]], ['City flyover', 2400, 27, -150, [0, 1, 2, 3, 7]], ['Copper knot', 960, 12, -60, [4, 5, 6, 8]]];
 
 function build([job, frames, chunks, start, who], n, base, now) {
-  const from = base + start, at = who.map((w, i) => ({ w, rented: from + 1 + i * 1.3, ready: from + 62 + (w * 37 % 60), done: [] })), size = Math.round(frames / chunks);
+  const from = base + start, at = who.map((w, i) => ({ w, rented: from + 1 + i * 1.3, ready: from + 62 + (w * 37 % 60), tasks: [], done: [] })), size = Math.round(frames / chunks);
   for (const m of at) m.free = m.ready;
-  for (let left = frames; left > 0; left -= size) { const m = at.reduce((a, b) => a.free < b.free ? a : b), s = MACHINES[m.w][12] * (1 + .12 * Math.sin(left)), k = Math.min(size, left); m.free += k * s; m.done.push([m.free, k, s]); }
+  for (let left = frames, i = 0; left > 0; left -= size, i++) { const m = at.reduce((a, b) => a.free < b.free ? a : b), s = MACHINES[m.w][12] * (1 + .12 * Math.sin(left)), k = Math.min(size, left); m.tasks.push([m.free, i, k, frames - left + 1, frames - left + k]); m.free += k * s; m.done.push([m.free, k, s, 0, i]); }
   const end = Math.max(...at.map(m => m.free)) + 4, over = end <= now, id = `demo${n}${start}`;
   const machines = at.filter(m => m.rented <= now).map(m => {
     const [card, place, city, lat, lon, tz, isp, usd, datacenter, cards, cpu, board] = MACHINES[m.w], on = m.ready <= now;
-    return { id: `${id}:${m.w}`, card, place, usd, rented: m.rented, ready: on ? m.ready : null, left: null, why: '', done: m.done.filter(c => c[0] <= now), load: on ? 95 + Math.round(3 * Math.sin(now / 5 + m.w)) : 0, temp: on ? 61 + m.w % 7 : 34,
+    return { id: `${id}:${m.w}`, card, place, usd, rented: m.rented, ready: on ? m.ready : null, left: null, why: '', tasks: m.tasks.filter(x => x[0] <= now), done: m.done.filter(c => c[0] <= now), load: on ? 95 + Math.round(3 * Math.sin(now / 5 + m.w)) : 0, temp: on ? 61 + m.w % 7 : 34,
       host: { id: m.w, datacenter: !!datacenter, cards, cpu, board, ram: 32, down: 420 + m.w * 97, up: 180 + m.w * 41, reliability: .985 + m.w / 700 }, at: { city, lat, lon, tz, isp } };
   });
   return { id, job, frames, chunks, start: from, end: over ? end : null, result: over ? 'complete' : null, usd: over ? at.reduce((s, m) => s + MACHINES[m.w][7] * (end - m.rented) / 3600, 0) : null, machines };
 }
+
+/** Instead of a rendered picture: the sun moves on a little from chunk to chunk. */
+export const picture = n => { const x = n % 27 / 26, y = 78 - 56 * Math.sin(Math.PI * x); return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="160" height="160" viewBox="0 0 100 100"><rect width="100" height="100" fill="hsl(${250 - 45 * Math.sin(Math.PI * x)} 45% ${14 + 38 * Math.sin(Math.PI * x)}%)"/><circle cx="${10 + 80 * x}" cy="${y}" r="9" fill="#FFD9A0"/><path d="M0 74 28 52 50 70 74 44 100 68V100H0Z" fill="#23262E"/></svg>`)}`; };
 
 export function state() {
   const now = Date.now() / 1000, n = Math.floor((now - START) / ROUND), base = START + n * ROUND;

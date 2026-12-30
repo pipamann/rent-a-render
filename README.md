@@ -79,11 +79,11 @@ python3 rent_a_render.py --monitor
 
 ![The monitor: a globe with the rented machines, their cards and a timeline](docs/monitor.jpg)
 
-A page opens in your browser and shows which card is rendering where, how far each run is and what it costs. Scroll to zoom into the globe, down to single cities. Click a machine to see what it is: a data center, a server with eight cards or somebody's gaming PC, with its processor, network and price. The timeline plays past renders again.
+A page opens in your browser and shows which card is rendering where, how far each run is and what it costs. Orders fly out to the machines, and when a chunk of your film is done, a picture from it flies home and takes its place in the strip below the run. Scroll to zoom into the globe, down to single cities. Click a machine to see what it is: a data center, a server with eight cards or somebody's gaming PC, with its processor, network and price. The timeline plays past renders again.
 
 It works during a render and afterwards, and it speaks English and German. To look around first, open <http://127.0.0.1:8788/?demo>, which shows invented data.
 
-The page only reads the notes that every run leaves in `~/.cache/rent-a-render/runs`. It needs no key, and only your own computer can open it. Two things come from the internet: the city of a machine, looked up by its IP address at [ipwho.is](https://ipwho.is), and sharper pictures from NASA when you zoom in. Sources of the images are in [CREDITS.md](skills/rent-a-render/monitor/CREDITS.md).
+The page only reads the notes and small pictures that every run leaves in `~/.cache/rent-a-render/runs`. It needs no key, and only your own computer can open it. Two things come from the internet: the city of a machine, looked up by its IP address at [ipwho.is](https://ipwho.is), and sharper pictures from NASA when you zoom in. Sources of the images are in [CREDITS.md](skills/rent-a-render/monitor/CREDITS.md).
 
 ## As a team
 

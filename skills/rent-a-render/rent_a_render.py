@@ -443,6 +443,25 @@ class Run:
             except OSError:
                 pass
 
+    def arrived(self, n, data, **event):
+        """Keeps a small picture from the middle of a chunk for the monitor, then notes that the chunk is here."""
+        try:
+            middle, file = len(self.job.chunks[n][1]) // 2, monitor.PREVIEWS / self.notes.stem / f"{n}.jpg"
+            if self.job.stills:
+                with tarfile.open(fileobj=io.BytesIO(data)) as t:
+                    data, middle = t.extractfile(t.getmembers()[middle]).read(), 0
+            with tempfile.NamedTemporaryFile() as f:
+                f.write(data)
+                f.flush()
+                picture = sp.run(["ffmpeg", "-nostdin", "-v", "error", "-i", f.name, "-filter_complex", f"select=eq(n\\,{middle}),scale=320:320:force_original_aspect_ratio=decrease:force_divisible_by=2,format=rgba,split[v][m];"
+                                  f"[m]drawbox=c={self.job.background or 'black'}:t=fill:replace=1,format=rgb24[c];[c][v]overlay", "-frames:v", "1", "-q:v", "5", "-f", "mjpeg", "-"], capture_output=True, timeout=30).stdout
+            if picture:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(picture)
+        except (OSError, sp.SubprocessError, tarfile.TarError):
+            pass
+        self.note(**event, n=n)
+
     def cost(self):
         return sum(m.cost() for m in list(self.rented))
 
@@ -486,6 +505,8 @@ class Run:
                     return None
                 n = late[0]
             self.busy.setdefault(n, {})[number] = time.time()
+            frames = self.job.chunks[n][1]
+            self.note(task=number, n=n, frames=len(frames), first=min(frames), last=max(frames))
             return n
 
     def rent(self):
@@ -536,9 +557,9 @@ class Run:
                         self.busy.pop(n, None)
                         m.frames += len(chunk[1]) if new else 0
                         total = sum(len(self.job.chunks[k][1]) for k in self.done)
+                    if new:                            # on the side, so that the machine gets its next chunk at once
+                        threading.Thread(target=self.arrived, args=(n, data), kwargs=dict(t=round(time.time(), 1), clip=m.number, frames=len(chunk[1]), s=round(m.speed[-1], 2), fee=round(m.traffic, 4)), daemon=False).start()
                     n = None
-                    if new:
-                        self.note(clip=m.number, frames=len(chunk[1]), s=round(m.speed[-1], 2), fee=round(m.traffic, 4))
                     log(f"{m.number} {chunk[0]} {chunk[1][0]}-{chunk[1][-1]}: {m.speed[-1]:.2f} s per frame, {len(data) / 1e6:.1f} MB, {total} frames done")
                     s = self.speed()
                     if m.speed[-1] > 3 * s and self.open:

@@ -1,9 +1,11 @@
 // The globe: Earth at night, machines as points of light, finished clips as arcs of light on their way home.
 // It is drawn without perspective. Exactly half of the Earth is visible, and a place can be seen when its z is above 0.
-const RAD = Math.PI / 180, FLIGHT = 2.5;                         // seconds a clip takes home
+const RAD = Math.PI / 180;
+export const FLIGHT = 2.5;                                       // seconds a clip takes home
 const DETAIL = 'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=VIIRS_Black_Marble&CRS=EPSG:4326&STYLES=&FORMAT=image/jpeg';
 export const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
-const wrap = deg => ((deg + 180) % 360 + 360) % 360 - 180, ease = t => t * t * (3 - 2 * t);
+const ease = t => t * t * (3 - 2 * t);
+export const wrap = deg => ((deg + 180) % 360 + 360) % 360 - 180;
 const vector = (lat, lon) => [Math.cos(lat * RAD) * Math.sin(lon * RAD), Math.sin(lat * RAD), Math.cos(lat * RAD) * Math.cos(lon * RAD)];
 
 // ---------------------------------------------------------------- shaders. Lengths are in device pixels, y points up
@@ -201,7 +203,7 @@ export class Globe {
       for (const s of [-1, 1]) { at.push(...here); next.push(...then); way.push(s, i / n); }
       if (i < n) corners.push(2 * i, 2 * i + 1, 2 * i + 2, 2 * i + 1, 2 * i + 3, 2 * i + 2);
     }
-    return { shape: this.shape({ at: [at, 3], next: [next, 3], way: [way, 2] }, this.programs.arc, corners), w, goal: 1, there: 0, focus: 0, shift: [0, 0] };
+    return { shape: this.shape({ at: [at, 3], next: [next, 3], way: [way, 2] }, this.programs.arc, corners), w, point, goal: 1, there: 0, focus: 0, shift: [0, 0] };
   }
 
   send(id) { if (this.arcs.has(id)) this.clips.push({ id, t: 0 }); }
@@ -213,9 +215,15 @@ export class Globe {
   }
   /** Where a place is on the canvas in CSS pixels, and whether it is on the visible side. */
   project(lat, lon, shift = [0, 0]) {
-    const v = vector(lat, lon), m = this.turn, q = [0, 3, 6].map(i => m[i] * v[0] + m[i + 1] * v[1] + m[i + 2] * v[2]);
-    return { front: q[2] > .02, x: this.at.x + q[0] * this.at.r + shift[0], y: this.at.y - q[1] * this.at.r - shift[1] };
+    const [x, y, z] = this.turned(vector(lat, lon));
+    return { front: z > .02, x: this.at.x + x * this.at.r + shift[0], y: this.at.y - y * this.at.r - shift[1] };
   }
+  /** The same for a point of an arc. k runs from the machine (0) to home (1). */
+  along(arc, k) {
+    const [x, y, z] = this.turned(arc.point(k));
+    return { front: z > 0 || Math.hypot(x, y) > 1, x: this.at.x + x * this.at.r + arc.shift[0] * (1 - k), y: this.at.y - y * this.at.r - arc.shift[1] * (1 - k) };
+  }
+  turned(v) { const m = this.turn; return [0, 3, 6].map(i => m[i] * v[0] + m[i + 1] * v[1] + m[i + 2] * v[2]); }
   /** The place under a point of the canvas, null next to the globe. */
   place(x, y) {
     const p = (x - this.at.x) / this.at.r, q = (this.at.y - y) / this.at.r, s = 1 - p * p - q * q, m = this.turn;
