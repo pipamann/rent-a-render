@@ -23,7 +23,9 @@ AVOIDED = Path.home() / ".cache/rent-a-render/hosts.json"          # hosts whose
 SSH_KEY = Path.home() / ".ssh/rent_a_render"
 LABEL = f"rent-a-render {getpass.getuser()}"                       # starts the name of every rented machine. --cleanup goes by it, so it leaves a teammate's machines alone
 IMAGE = "vastai/base-image:stock-ubuntu24.04-py311-2026-12-18"
-CARDS = {"RTX 5090": 1.29, "RTX 4090": 1.0, "RTX 5080": .78}       # Cycles speed relative to an RTX 4090 (Blender Open Data)
+CARDS = {"RTX 5090": 1.1, "RTX 4090": 1.0, "RTX 5080": 1.0}         # speed relative to an RTX 4090, measured with frames of 1 to 3 seconds. There the processor sets the pace, in Blender Open Data the cards are further apart
+DOWNLOAD = .5                                                      # GB that Vast.ai bills for image and packages, measured on 298 machines
+AFTERWARDS = 120                                                   # seconds that Vast.ai goes on billing after a machine is deleted, median of 183 machines
 START_LIMIT = 240                                                  # seconds until a rented machine must answer
 SELF_DESTRUCT = 90                                                 # minutes without a new chunk after which a machine deletes itself, even if this computer is off
 PART = 80_000_000                                                  # Cloudflare accepts at most 100 MB per upload
@@ -102,7 +104,13 @@ def delete(number):
     return api("DELETE", f"/v0/instances/{number}/", tries=3).get("failed") in (None, "404")
 
 
-def offers(interruptible, vram=0):
+def total(x, scene_gb=0):
+    """What a machine costs in USD, traffic included, for the work that an average one does in ten minutes. The processor counts as much as the card."""
+    speed = CARDS[x["gpu_name"]] * (min(x.get("cpu_ghz") or 4, 5.7) / 4.4) ** .6      # exponent fitted to 65 machines, some hosts report more GHz than exist
+    return x["price"] * (600 / speed + AFTERWARDS) / 3600 + (DOWNLOAD + scene_gb) * (x.get("inet_down_cost") or 0) + .1 * (x.get("inet_up_cost") or 0)
+
+
+def offers(interruptible, vram=0, scene_gb=0):
     """Suitable machines worldwide, cheapest for the same amount of work first, one per host."""
     answer = api("POST", "/v0/bundles/", {"gpu_name": {"in": list(CARDS)}, "num_gpus": {"eq": 1}, "verified": {"eq": True}, "rentable": {"eq": True},
         "reliability2": {"gte": .985}, "inet_down": {"gte": 400}, "inet_up": {"gte": 100}, "cpu_cores_effective": {"gte": 8}, "cpu_ram": {"gte": 24000},
@@ -112,9 +120,9 @@ def offers(interruptible, vram=0):
     found, hosts = [], {int(h) for h, since in read(AVOIDED).items() if time.time() - since < 7 * 86400}
     for x in answer["offers"]:
         x["price"] = round(x["min_bid"] * 1.3, 3) if interruptible else x["dph_total"]
-    for x in sorted(answer["offers"], key=lambda x: x["price"] / CARDS[x["gpu_name"]]):
+    for x in sorted(answer["offers"], key=lambda x: total(x, scene_gb)):
         # the API filter for cuda_max_good wrongly drops the newest cards, so it is checked here
-        if x["host_id"] in hosts or x["cuda_max_good"] < 12.4 or max(x.get("inet_down_cost") or 0, x.get("inet_up_cost") or 0) > .012:
+        if x["host_id"] in hosts or x["cuda_max_good"] < 12.4:
             continue
         hosts.add(x["host_id"])
         found.append(x)
@@ -339,10 +347,10 @@ class Machine:
         self.about = {"id": x.get("machine_id"), "datacenter": x.get("hosting_type") == 1, "cards": round(1 / (x.get("gpu_frac") or 1)), "cpu": x.get("cpu_name"), "board": x.get("mobo_name"), "ram": round((x.get("cpu_ram") or 0) / 1024),
                       "down": round(x.get("inet_down") or 0), "up": round(x.get("inet_up") or 0), "reliability": x.get("reliability2")}
         self.card, self.place = x["gpu_name"], x.get("geolocation") or ""
-        self.traffic, self.up_cost = (2.5 + scene_gb) * (x.get("inet_down_cost") or 0), x.get("inet_up_cost") or 0      # image and packages are about 2.5 GB
+        self.traffic, self.up_cost = (DOWNLOAD + scene_gb) * (x.get("inet_down_cost") or 0), x.get("inet_up_cost") or 0
 
     def cost(self):
-        return self.traffic + self.price * ((self.until or time.time()) - self.since) / 3600
+        return self.traffic + self.price * ((self.until or time.time()) - self.since + AFTERWARDS) / 3600
 
     def ssh(self, command, limit, data=None, detour=False):
         host, port = self.ways[1 if detour and len(self.ways) > 1 else 0]
@@ -426,7 +434,8 @@ class Run:
         self.job, self.arg, self.id = job, arg, secrets.token_hex(3)
         self.open, self.busy, self.done, self.failures = list(range(len(job.chunks))), {}, {}, 0
         self.slow, self.bad_scene, self.seats, self.stopped = set(), 0, min(arg.machines, len(job.chunks)), False
-        self.rented, self.state, self.offers, self.stop = [], {}, offers(arg.interruptible, arg.min_vram), threading.Event()
+        self.rented, self.state, self.offers, self.stop = [], {}, offers(arg.interruptible, arg.min_vram, len(job.bundle) / 1e9), threading.Event()
+        self.spare = None                              # the one machine that waits without a chunk, to step in when another one hangs
         self.notes = monitor.RUNS / f"{time.strftime('%Y%m%d-%H%M%S')}-{self.id}.jsonl"
         self.note(job=job.name, frames=sum(len(f) for _, f in job.chunks), chunks=len(job.chunks))
 
@@ -504,6 +513,8 @@ class Run:
                 if not late:
                     return None
                 n = late[0]
+            if self.spare == number:
+                self.spare = None                      # it has work again
             self.busy.setdefault(n, {})[number] = time.time()
             frames = self.job.chunks[n][1]
             self.note(task=number, n=n, frames=len(frames), first=min(frames), last=max(frames))
@@ -512,7 +523,7 @@ class Run:
     def rent(self):
         while True:
             with renting:
-                if self.stop.is_set() or self.complete() or not self.offers:
+                if self.stop.is_set() or self.complete() or not self.offers or len(self.open) <= bool(self.spare):      # the waiting machine takes the last chunk
                     return None
                 x = self.offers.pop(0)
                 order = {"client_id": "me", "image": IMAGE, "disk": 24 + 3 * len(self.job.bundle) // 10**9, "runtype": "ssh_direct", "target_state": "running", "cancel_unavail": True, "env": {"NVIDIA_DRIVER_CAPABILITIES": "all"},
@@ -548,6 +559,13 @@ class Run:
                 while not self.stop.is_set() and not self.complete():
                     n = self.next(m.number)
                     if n is None:
+                        with lock:
+                            if not self.open:
+                                self.spare = self.spare or m.number
+                            leave = self.spare not in (None, m.number)
+                        if leave:                      # nothing left to do and somebody else is waiting already
+                            m.end = "done"
+                            return
                         time.sleep(2)
                         continue
                     chunk, s = self.job.chunks[n], self.speed()
@@ -579,6 +597,8 @@ class Run:
                             AVOIDED.parent.mkdir(parents=True, exist_ok=True)
                             AVOIDED.write_text(json.dumps({**read(AVOIDED), str(m.host): time.time()}))
             finally:
+                if self.spare == m.number:
+                    self.spare = None
                 if n is not None:
                     with lock:
                         self.slow.add(n)               # perhaps its frames just take longer than the others: more time on the next try

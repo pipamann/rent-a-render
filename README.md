@@ -91,7 +91,8 @@ Everyone uses an API key from the same Vast.ai team, so you share one balance. T
 
 ## How it works
 
-- **Choosing machines.** Offers are sorted by price for the same amount of work, so an RTX 5090 at a higher hourly rate can beat a cheaper card. One machine per host, verified hosts only.
+- **Choosing machines.** Offers are sorted by what they cost in total for the same amount of work: the hourly price, the traffic and the speed. For frames that take a few seconds the processor decides the speed more than the card, so an RTX 5080 next to a fast processor usually wins. One machine per host, verified hosts only.
+- **No idle machines.** A machine without work is deleted at once. Only one stays until the end, to take over when another one hangs.
 - **Bad machines.** Machines that do not start, have a slow network or render too slowly are replaced, and their hosts are avoided for a week. A chunk that hangs is given to a second machine.
 - **Cost limit.** A run stops at 2 USD unless you set another limit with `--max-cost`. Chunks that are finished by then are kept. An error in the scene stops the run as soon as two machines report it.
 - **Deleting machines.** Every run ends by deleting its machines and checking that none is left, also after an error or Ctrl-C. Each machine also deletes itself after 90 minutes without work, in case your computer is off by then.
