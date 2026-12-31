@@ -632,9 +632,8 @@ class Run:
                     log(f"Cost limit of {self.arg.max_cost} USD reached, stopping.")
                 time.sleep(1)
         finally:
+            ignore_signals()
             self.stop.set()
-            for s in (signal.SIGINT, signal.SIGTERM):  # a second Ctrl-C must not leave machines behind
-                signal.signal(s, signal.SIG_IGN)
             log("cleaning up")
             self.sweep()
             with renting:                              # waits for a rental that is still on its way
@@ -648,6 +647,17 @@ class Run:
 
 # Runs on the rented machine and deletes it with the key that Vast.ai issues for this one machine only.
 SELF_DESTRUCT_COMMAND = """touch /root/alive; (while [ $(($(date +%%s) - $(stat -c %%Y /root/alive))) -lt %d ]; do sleep 20; done; until curl -sf -m 20 -X DELETE -H "Authorization: Bearer $CONTAINER_API_KEY" https://console.vast.ai/api/v0/instances/$CONTAINER_ID/; do sleep 30; done) > /dev/null 2>&1 &"""
+
+
+def ignore_signals():
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, signal.SIG_IGN)
+
+
+def stopped(*_):
+    """Only the first Ctrl-C or SIGTERM counts. `timeout` sends two at once, and the second one would break off the cleanup and leave machines behind."""
+    ignore_signals()
+    sys.exit("stopped")
 
 
 def cleanup(run=""):
@@ -726,13 +736,15 @@ def main():
     if not SSH_KEY.exists():
         SSH_KEY.parent.mkdir(mode=0o700, exist_ok=True)
         sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "rent-a-render", "-f", str(SSH_KEY)], check=True)
-    signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))
+    signal.signal(signal.SIGTERM, stopped)
+    if signal.getsignal(signal.SIGINT) != signal.SIG_IGN:      # ignored when a shell script starts the run with &, then Ctrl-C is meant for something else
+        signal.signal(signal.SIGINT, stopped)
     job = Job(arg)
     run = Run(job, arg)
     log(f"{job.name}: {sum(len(f) for _, f in job.chunks)} frames in {len(job.chunks)} chunks, {job.packages.split()[0].replace('bpy==', 'Blender ')}, {len(run.offers)} suitable machines on offer" + ("" if config().get("store_url") else ". No drop box yet, fetching clips will be slower"))
     try:
         run.go()
-    except (KeyboardInterrupt, SystemExit) as e:
+    except SystemExit as e:
         log(f"Stopped. {e}")
         run.stopped = True
     out = Path(arg.out) if arg.out else job.dir / "render"
