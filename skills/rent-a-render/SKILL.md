@@ -31,7 +31,7 @@ If a run was killed the hard way, run `--cleanup`. It deletes every machine this
 | `--interruptible` | cheaper machines that may be taken away during the run, their frames go to another one |
 | `--min-vram 24` | only cards with at least this many GB, for heavy scenes |
 | `--processes 1` | Blender processes per GPU, use 1 when a scene fills the card's memory |
-| `--chunk-limit 15` | minutes the first chunk of 90 frames may take, raise it for slow frames |
+| `--chunk-limit 15` | minutes the first chunk of each pass may take, raise it for slow frames |
 | `--blender 4.5` | another Blender version than the one in the file |
 
 ## What a .blend file needs

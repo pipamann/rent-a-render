@@ -27,6 +27,7 @@ CARDS = {"RTX 5090": 1.1, "RTX 4090": 1.0, "RTX 5080": 1.0}         # speed rela
 DOWNLOAD = .5                                                      # GB that Vast.ai bills for image and packages, measured on 298 machines
 AFTERWARDS = 120                                                   # seconds that Vast.ai goes on billing after a machine is deleted, median of 183 machines
 START_LIMIT = 240                                                  # seconds until a rented machine must answer
+WARM_UP = 180                                                      # seconds a machine may take on top for its first chunk of a pass, to build the scene and prepare the card. Of 338 machines hardly any took longer
 SEAM = 40                                                          # of 255: how much the same frame may differ between two machines in its worst spot
 SELF_DESTRUCT = 90                                                 # minutes without a new chunk after which a machine deletes itself, even if this computer is off
 PART = 80_000_000                                                  # Cloudflare accepts at most 100 MB per upload
@@ -422,7 +423,7 @@ class Machine:
         if not size:
             raise (RuntimeError if r.returncode == 255 else BadScene)("rendering failed: " + (r.stdout + r.stderr).decode()[-600:])
         clip, size = int(size[1] or size[2]), int(size[2])
-        self.speed.append((time.time() - t) / job.count(chunk))
+        self.speed.append((chunk[0], (time.time() - t) / job.count(chunk)))
         self.traffic += size / 1e9 * self.up_cost
         if config().get("store_url"):                  # the machine uploads to Cloudflare, this computer fetches it there
             names = [secrets.token_hex(8) for _ in range(0, size, PART)]
@@ -517,8 +518,10 @@ class Run:
                             self.returned(m, gone)
             self.stop.wait(6)
 
-    def speed(self):
-        values = [s for m in list(self.rented) for s in m.speed]
+    def speed(self, name=None):
+        """Seconds per frame, usually, over all passes or for one. For one, the chunks in which a machine still had to get ready only count until there are others."""
+        machines = [[s for k, s in m.speed if name in (None, k)] for m in list(self.rented)]
+        values = [s for of in machines for s in of[1 if name else 0:]] or [s for of in machines for s in of]
         return statistics.median(values) if values else None
 
     def next(self, number):
@@ -587,8 +590,10 @@ class Run:
                             return
                         time.sleep(2)
                         continue
-                    chunk, s = self.job.chunks[n], self.speed()
-                    data, seam = m.render(self.job, chunk, self.arg.chunk_limit * 60 if s is None or n in self.slow else max(120, 4 * s * self.job.count(chunk)))
+                    chunk = self.job.chunks[n]
+                    s, ready = self.speed(chunk[0]), chunk[0] in dict(m.speed)
+                    data, seam = m.render(self.job, chunk, self.arg.chunk_limit * 60 if s is None or n in self.slow else max(120, 4 * s * self.job.count(chunk)) + (0 if ready else WARM_UP))
+                    took, s = m.speed[-1][1], self.speed(chunk[0])
                     with lock:
                         new = self.done.setdefault(n, data) is data
                         if new:
@@ -597,12 +602,11 @@ class Run:
                         m.frames += len(chunk[1]) if new else 0
                         total = sum(len(self.job.chunks[k][1]) for k in self.done)
                     if new:                            # on the side, so that the machine gets its next chunk at once
-                        threading.Thread(target=self.arrived, args=(n, data), kwargs=dict(t=round(time.time(), 1), clip=m.number, frames=len(chunk[1]), s=round(m.speed[-1], 2), fee=round(m.traffic, 4)), daemon=False).start()
+                        threading.Thread(target=self.arrived, args=(n, data), kwargs=dict(t=round(time.time(), 1), clip=m.number, frames=len(chunk[1]), s=round(took, 2), fee=round(m.traffic, 4)), daemon=False).start()
                     n = None
-                    log(f"{m.number} {chunk[0]} {chunk[1][0]}-{chunk[1][-1]}: {m.speed[-1]:.2f} s per frame, {len(data) / 1e6:.1f} MB, {total} frames done")
-                    s = self.speed()
-                    if m.speed[-1] > 3 * s and self.open:
-                        raise BadMachine(f"too slow, {m.speed[-1]:.1f} instead of {s:.1f} s per frame")
+                    log(f"{m.number} {chunk[0]} {chunk[1][0]}-{chunk[1][-1]}: {took:.2f} s per frame, {len(data) / 1e6:.1f} MB, {total} frames done")
+                    if ready and took > 3 * s and self.open:
+                        raise BadMachine(f"too slow, {took:.1f} instead of {s:.1f} s per frame")
                 m.end = "done"
             except Exception as e:
                 m.end = str(e) if isinstance(e, RuntimeError) else f"{type(e).__name__}: {e}"[:300]
@@ -779,7 +783,7 @@ def main():
     p.add_argument("--interruptible", action="store_true", help="cheaper machines that may be taken away during the run")
     p.add_argument("--min-vram", type=int, default=0, metavar="GB", help="only cards with at least this much memory")
     p.add_argument("--processes", type=int, help="Blender processes per GPU (default 2 for .blend, 3 for job.json)")
-    p.add_argument("--chunk-limit", type=int, default=15, metavar="MIN", help="longest time for the first chunk (default 15 minutes)")
+    p.add_argument("--chunk-limit", type=int, default=15, metavar="MIN", help="longest time for the first chunk of each pass (default 15 minutes)")
     p.add_argument("--blender", metavar="4.5", help="Blender version, normally read from the file")
     p.add_argument("--out", help="folder for the result (default: render/ next to the job)")
     p.add_argument("--setup", action="store_true", help="store your Vast.ai key and create the Cloudflare drop box")
@@ -811,7 +815,7 @@ def main():
     ok = assemble(run, out) and run.clean
     seams = compare(run, out)
     (out / "report.json").write_text(json.dumps({"job": job.name, "complete": ok, "seconds": round(time.time() - STARTED), "usd": round(run.cost(), 3), "seams": seams,
-        "machines": [{"where": m.where, "usd_per_hour": round(m.price, 3), "seconds": round(m.until - m.since), "frames": m.frames, "s_per_frame": [round(s, 2) for s in m.speed], "end": m.end} for m in run.rented]}, indent=1))
+        "machines": [{"where": m.where, "usd_per_hour": round(m.price, 3), "seconds": round(m.until - m.since), "frames": m.frames, "s_per_frame": [round(s, 2) for _, s in m.speed], "end": m.end} for m in run.rented]}, indent=1))
     run.note(end="unclean" if not run.clean else "complete" if ok else "stopped" if run.stopped else "incomplete", usd=round(run.cost(), 3))
     log(f"{'Done' if ok else 'NOT complete'}: {out}, about {run.cost():.2f} USD")
     sys.exit(0 if ok else 1)
