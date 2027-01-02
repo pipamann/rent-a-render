@@ -27,6 +27,7 @@ CARDS = {"RTX 5090": 1.1, "RTX 4090": 1.0, "RTX 5080": 1.0}         # speed rela
 DOWNLOAD = .5                                                      # GB that Vast.ai bills for image and packages, measured on 298 machines
 AFTERWARDS = 120                                                   # seconds that Vast.ai goes on billing after a machine is deleted, median of 183 machines
 START_LIMIT = 240                                                  # seconds until a rented machine must answer
+SEAM = 40                                                          # of 255: how much the same frame may differ between two machines in its worst spot
 SELF_DESTRUCT = 90                                                 # minutes without a new chunk after which a machine deletes itself, even if this computer is off
 PART = 80_000_000                                                  # Cloudflare accepts at most 100 MB per upload
 
@@ -321,22 +322,37 @@ class Job:
                 if store("PUT", self.parts[-1], self.bundle[i:i + PART]) != b"ok":
                     sys.exit("The upload to the drop box failed.")
 
+    def seam(self, name, frames):
+        """The last frame of the chunk before. It is rendered here as well, to compare the two machines."""
+        return frames[0] - 1 if not self.stills and frames[0] > self.passes[name][0] else None
+
+    def count(self, chunk):
+        """How many frames a machine renders for this chunk."""
+        return len(chunk[1]) + (self.seam(*chunk) is not None)
+
     def command(self, name, frames):
-        """Renders one chunk with several processes and packs the result as /root/result."""
+        """Renders one chunk with several processes and packs the result as /root/result, with the seam frame as a clip of its own at the end."""
+        own, seam = frames, self.seam(name, frames)
+        frames = own if seam is None else [seam, *own]
         shares = [frames[k::self.processes] for k in range(self.processes)]
         start = " ".join(f"({self.render.replace('{pass}', name).replace('{frames}', ','.join(map(str, s)))}) > /root/log{k}.txt 2>&1 &" for k, s in enumerate(shares) if s)
         pattern = self.frame.replace("{pass}", name)
         files = " ".join(pattern % f for f in frames)
         if self.stills:
             pack = f"tar cf /root/result {files}"
+            sizes = "stat -c 'SIZE %s' /root/result"
         else:
             under = f"color=c={self.background}:r={self.fps},format=gbrp[c];[0:v]format=gbrap[v];[c][v]scale2ref[c2][v2];[c2][v2]overlay=format=gbrp:shortest=1," if self.background else "[0:v]"
             under += "crop=trunc(iw/2)*2:trunc(ih/2)*2,"      # H.264 needs even sizes
-            pack = (f"ffmpeg -y -v error -framerate {self.fps} -start_number {frames[0]} -i {pattern} -frames:v {len(frames)} -filter_complex \"{under}scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int+bicubic,"
-                    "format=yuv420p,setsar=1\" -c:v libx264 -preset slow -crf 10 -bf 2 -g 15 -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv -f mp4 /root/result")
+            clip = lambda first, count, file: (f"ffmpeg -y -v error -framerate {self.fps} -start_number {first} -i {pattern} -frames:v {count} -filter_complex \"{under}scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int+bicubic,"
+                    f"format=yuv420p,setsar=1\" -c:v libx264 -preset slow -crf 10 -bf 2 -g 15 -color_primaries bt709 -color_trc bt709 -colorspace bt709 -color_range tv -f mp4 {file}")
+            pack, sizes = clip(own[0], len(own), "/root/result"), "stat -c 'SIZE %s' /root/result"
+            if seam is not None:
+                pack += f" && {clip(seam, 1, '/root/seam')}"
+                sizes = f"stat -c 'CLIP %s' /root/result && cat /root/seam >> /root/result && {sizes}"
         return (f"touch /root/alive; cd /root/job; export PROCESSES={self.processes} OPENBLAS_NUM_THREADS=2 PATH=/root/py/bin:$PATH; rm -f /root/result {files}; {start} wait; "
                 f"for f in {files}; do [ -s $f ] || {{ echo MISSING $f; tail -n 5 /root/log*.txt; exit 3; }}; done; "
-                f"{self.after + ' && ' if self.after else ''}{pack} && stat -c 'SIZE %s' /root/result")
+                f"{self.after + ' && ' if self.after else ''}{pack} && {sizes}")
 
 
 # ---------------------------------------------------------------- one rented machine
@@ -399,30 +415,32 @@ class Machine:
             raise (RuntimeError if r.returncode == 255 else BadScene)("setup failed: " + (r.stdout + r.stderr).decode()[-500:])
 
     def render(self, job, chunk, limit):
+        """The finished chunk, and the seam frame if there is one."""
         t = time.time()
         r = self.ssh(job.command(*chunk), limit)
-        size = re.search(rb"SIZE (\d+)", r.stdout)
+        size = re.search(rb"(?:CLIP (\d+)\n)?SIZE (\d+)\s*$", r.stdout)       # the last lines, whatever the job printed before
         if not size:
             raise (RuntimeError if r.returncode == 255 else BadScene)("rendering failed: " + (r.stdout + r.stderr).decode()[-600:])
-        self.speed.append((time.time() - t) / len(chunk[1]))
-        self.traffic += int(size[1]) / 1e9 * self.up_cost
+        clip, size = int(size[1] or size[2]), int(size[2])
+        self.speed.append((time.time() - t) / job.count(chunk))
+        self.traffic += size / 1e9 * self.up_cost
         if config().get("store_url"):                  # the machine uploads to Cloudflare, this computer fetches it there
-            names = [secrets.token_hex(8) for _ in range(0, int(size[1]), PART)]
+            names = [secrets.token_hex(8) for _ in range(0, size, PART)]
             uploads = " && ".join(f"curl -sS -f --retry 4 --retry-all-errors -T /root/part.{i:03} '{store_url('PUT', n)}'" for i, n in enumerate(names))
             try:
                 self.ssh(f"rm -f /root/part.*; split -b {PART} -d -a 3 /root/result /root/part. && {uploads}", 180 * len(names)).check_returncode()
                 data = b"".join(store("GET", n) for n in names)
                 for n in names:
                     store("DELETE", n, tries=1)        # leftovers expire after one day
-                if len(data) == int(size[1]):
-                    return data
+                if len(data) == size:
+                    return data[:clip], data[clip:]
             except sp.SubprocessError:
                 pass                                   # fetch it directly instead
         for attempt in range(4):                       # slow over long distances
             try:
-                data = self.ssh("cat /root/result", 90 + int(size[1]) // 500_000, detour=attempt % 2 == 1).stdout
-                if len(data) == int(size[1]):
-                    return data
+                data = self.ssh("cat /root/result", 90 + size // 500_000, detour=attempt % 2 == 1).stdout
+                if len(data) == size:
+                    return data[:clip], data[clip:]
             except sp.TimeoutExpired:
                 pass
         raise RuntimeError("could not fetch the result")
@@ -433,6 +451,7 @@ class Run:
     def __init__(self, job, arg):
         self.job, self.arg, self.id = job, arg, secrets.token_hex(3)
         self.open, self.busy, self.done, self.failures = list(range(len(job.chunks))), {}, {}, 0
+        self.by, self.seams = {}, {}                   # which machine rendered a chunk, and its version of the last frame of the chunk before
         self.slow, self.bad_scene, self.seats, self.stopped = set(), 0, min(arg.machines, len(job.chunks)), False
         self.rented, self.state, self.offers, self.stop = [], {}, offers(arg.interruptible, arg.min_vram, len(job.bundle) / 1e9), threading.Event()
         self.spare = None                              # the one machine that waits without a chunk, to step in when another one hangs
@@ -509,7 +528,7 @@ class Run:
                 n = self.open.pop(0)
             else:
                 s = self.speed() or 9e9
-                late = [n for n, since in self.busy.items() if n not in self.done and len(since) == 1 and time.time() - min(since.values()) > 1.5 * s * len(self.job.chunks[n][1]) + 10]
+                late = [n for n, since in self.busy.items() if n not in self.done and len(since) == 1 and time.time() - min(since.values()) > 1.5 * s * self.job.count(self.job.chunks[n]) + 10]
                 if not late:
                     return None
                 n = late[0]
@@ -569,9 +588,11 @@ class Run:
                         time.sleep(2)
                         continue
                     chunk, s = self.job.chunks[n], self.speed()
-                    data = m.render(self.job, chunk, self.arg.chunk_limit * 60 if s is None or n in self.slow else max(120, 4 * s * len(chunk[1])))
+                    data, seam = m.render(self.job, chunk, self.arg.chunk_limit * 60 if s is None or n in self.slow else max(120, 4 * s * self.job.count(chunk)))
                     with lock:
                         new = self.done.setdefault(n, data) is data
+                        if new:
+                            self.by[n], self.seams[n] = m, seam
                         self.busy.pop(n, None)
                         m.frames += len(chunk[1]) if new else 0
                         total = sum(len(self.job.chunks[k][1]) for k in self.done)
@@ -675,6 +696,45 @@ def cleanup(run=""):
     return False
 
 
+def difference(before, after, last, picture):
+    """How differently two machines draw the same frame, in the worst spot of 7 x 7 pixels: 0 to 255. `before` ends with it, `after` has only this one frame."""
+    with tempfile.TemporaryDirectory() as folder:
+        for name, data in (("a", before), ("b", after)):
+            Path(folder, name).write_bytes(data)
+        both = f"[0:v]select=eq(n\\,{last}),setpts=0,format=gbrp[a];[1:v]setpts=0,format=gbrp[b];[a][b]"
+        ffmpeg = lambda way, *to: sp.run(["ffmpeg", "-nostdin", "-y", "-v", "error", "-i", f"{folder}/a", "-i", f"{folder}/b", "-filter_complex", both + way, "-frames:v", "1", *to], capture_output=True, check=True, timeout=120).stdout
+        worst = max(ffmpeg("blend=all_mode=difference,avgblur=3,format=rgb24", "-f", "rawvideo", "-"))
+        try:
+            picture.unlink(missing_ok=True)            # from an earlier run
+            if worst > SEAM:
+                picture.parent.mkdir(parents=True, exist_ok=True)
+                ffmpeg("hstack", str(picture))
+        except (OSError, sp.SubprocessError) as e:     # the finding counts, also without its picture
+            log(f"could not save {picture}: {e}")
+    return worst
+
+
+def compare(run, out):
+    """Overlapping surfaces or a broken card make two machines draw the same scene differently. Counting frames does not show that, so compare them where their chunks meet."""
+    chunks = run.job.chunks
+    pairs = [n for n in range(1, len(chunks)) if run.seams.get(n) and n - 1 in run.done and run.by[n] is not run.by[n - 1]]
+
+    def one(n):
+        name, last = chunks[n - 1][0], chunks[n - 1][1][-1]
+        try:
+            return name, last, difference(run.done[n - 1], run.seams[n], len(chunks[n - 1][1]) - 1, out / "seams" / f"{name}_{last}.png"), run.by[n - 1].where, run.by[n].where
+        except (sp.SubprocessError, ValueError) as e:
+            log(f"could not compare the machines at {name} {last}: {e}")
+    with ThreadPoolExecutor(3) as pool:
+        seams = [s for s in pool.map(one, pairs) if s]
+    bad = [s for s in seams if s[2] > SEAM]
+    for name, last, worst, a, b in bad:
+        log(f"ATTENTION: two machines draw {name} {last} differently, by {worst} of 255 in one spot ({a} and {b}). Look at {out / 'seams' / f'{name}_{last}.png'}")
+    if seams and not bad:
+        log(f"{len(seams)} seams between different machines compared, all alike (at most {max(s[2] for s in seams)} of 255 in one spot)")
+    return [{"pass": name, "frame": last, "difference": worst, "machines": [a, b]} for name, last, worst, a, b in seams]
+
+
 def assemble(run, out):
     """Writes the stills or one clip per pass and counts the frames again."""
     job, ok = run.job, True
@@ -749,7 +809,8 @@ def main():
         run.stopped = True
     out = Path(arg.out) if arg.out else job.dir / "render"
     ok = assemble(run, out) and run.clean
-    (out / "report.json").write_text(json.dumps({"job": job.name, "complete": ok, "seconds": round(time.time() - STARTED), "usd": round(run.cost(), 3),
+    seams = compare(run, out)
+    (out / "report.json").write_text(json.dumps({"job": job.name, "complete": ok, "seconds": round(time.time() - STARTED), "usd": round(run.cost(), 3), "seams": seams,
         "machines": [{"where": m.where, "usd_per_hour": round(m.price, 3), "seconds": round(m.until - m.since), "frames": m.frames, "s_per_frame": [round(s, 2) for s in m.speed], "end": m.end} for m in run.rented]}, indent=1))
     run.note(end="unclean" if not run.clean else "complete" if ok else "stopped" if run.stopped else "incomplete", usd=round(run.cost(), 3))
     log(f"{'Done' if ok else 'NOT complete'}: {out}, about {run.cost():.2f} USD")
